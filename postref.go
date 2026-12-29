@@ -92,19 +92,29 @@ func parseLink(input string) (link, error) {
 	return link{}, ErrInvalidURL
 }
 
-// subredditOf returns s if it could name a subreddit, and "" otherwise. The
-// catch-all "all" is not usable, and the allowlist keeps user input out of
-// request paths unvalidated.
-func subredditOf(s string) string {
-	if s == "all" || len(s) > 32 {
-		return ""
+// isAlphanumeric reports whether s is non-empty and made only of ASCII letters
+// and digits, plus any rune in extras. Every identifier check here exists to
+// keep user input out of request paths, so it is deliberately ASCII-only.
+func isAlphanumeric(s, extras string) bool {
+	if s == "" {
+		return false
 	}
 	for _, r := range s {
 		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_':
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case strings.ContainsRune(extras, r):
 		default:
-			return ""
+			return false
 		}
+	}
+	return true
+}
+
+// subredditOf returns s if it could name a subreddit, and "" otherwise. The
+// catch-all "all" is not usable as a request path segment.
+func subredditOf(s string) string {
+	if s == "all" || len(s) > 32 || !isAlphanumeric(s, "_") {
+		return ""
 	}
 	return s
 }
@@ -112,15 +122,5 @@ func subredditOf(s string) string {
 // isPostID reports whether s has the shape of a Reddit base-36 post ID, which
 // keeps junk and traversal attempts out of URLs built from user input.
 func isPostID(s string) bool {
-	if len(s) < 4 || len(s) > 20 {
-		return false
-	}
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-		default:
-			return false
-		}
-	}
-	return true
+	return len(s) >= 4 && len(s) <= 20 && isAlphanumeric(s, "")
 }

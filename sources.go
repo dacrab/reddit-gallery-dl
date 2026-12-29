@@ -42,9 +42,8 @@ var shareHosts = []string{"www.reddit.com", "old.reddit.com", "embed.reddit.com"
 // Fetcher loads posts and media. It owns its HTTP clients so tests can inject
 // transports instead of mutating package-level state.
 type Fetcher struct {
-	client      *http.Client
-	noRedirect  *http.Client
-	mediaClient *http.Client
+	client     *http.Client
+	noRedirect *http.Client
 }
 
 func NewFetcher() *Fetcher {
@@ -61,11 +60,10 @@ func NewFetcher() *Fetcher {
 		ExpectContinueTimeout: time.Second,
 	}
 	return &Fetcher{
+		// client follows redirects, which media may use to reach Reddit's
+		// /media proxy, so every hop is re-checked to keep the chain on Reddit.
 		client:     &http.Client{Timeout: 30 * time.Second, Transport: transport, CheckRedirect: guardRedirect(isRedditHost)},
 		noRedirect: &http.Client{Timeout: 10 * time.Second, Transport: transport, CheckRedirect: refuseRedirect},
-		// Media may redirect to www.reddit.com/media, which proxies the file;
-		// the property that matters is that the chain never leaves Reddit.
-		mediaClient: &http.Client{Timeout: 60 * time.Second, Transport: transport, CheckRedirect: guardRedirect(isRedditHost)},
 	}
 }
 
@@ -98,10 +96,12 @@ func (f *Fetcher) newRequest(ctx context.Context, rawURL, accept string) (*http.
 
 // source is one way of loading a post: it returns a gallery, a definitive
 // ErrNoMedia when it positively read the post and found nothing downloadable,
-// or an inconclusive error.
+// or an inconclusive error. A non-empty endpoint marks the Reddit-archive
+// sources, which share one request shape and differ only in base URL.
 type source struct {
-	name  string
-	fetch func(context.Context, *Fetcher, postRef) (*gallery, error)
+	name     string
+	endpoint string
+	fetch    func(context.Context, *Fetcher, postRef) (*gallery, error)
 }
 
 // sources is the fallback ladder. The archives come first because they return
@@ -109,10 +109,10 @@ type source struct {
 // page is scraped; Reddit's own endpoint is last because it currently answers
 // anonymous requests from datacentre IPs with 403s.
 var sources = []source{
-	{"arctic-shift", fetchFromArcticShift},
-	{"embed", fetchFromEmbed},
-	{"pullpush", fetchFromPullPush},
-	{"reddit", fetchFromRedditJSON},
+	{name: "arctic-shift", endpoint: "https://arctic-shift.photon-reddit.com/api/posts/ids?ids="},
+	{name: "embed", fetch: fetchFromEmbed},
+	{name: "pullpush", endpoint: "https://api.pullpush.io/reddit/search/submission/?ids="},
+	{name: "reddit", fetch: fetchFromRedditJSON},
 }
 
 // Gallery loads a post's media, trying each source in turn. A block is never
@@ -126,11 +126,10 @@ func (f *Fetcher) Gallery(ctx context.Context, input string) (*gallery, error) {
 
 	var errs []error
 	for _, s := range sources {
-		gallery, err := s.fetch(ctx, f, ref)
+		gallery, err := s.load(ctx, f, ref)
 		if err == nil {
 			return gallery, nil
 		}
-		// Only a source that read the post may declare it media-less.
 		if errors.Is(err, ErrNoMedia) {
 			return nil, err
 		}
@@ -144,12 +143,16 @@ func (f *Fetcher) Gallery(ctx context.Context, input string) (*gallery, error) {
 	return nil, fmt.Errorf("%w: %w", ErrUnavailable, joined)
 }
 
-// allMissing reports whether every source positively said the post does not
-// exist, which is the only evidence strong enough to tell a user it is gone.
-func allMissing(errs []error) bool {
-	if len(errs) == 0 {
-		return false
+func (s source) load(ctx context.Context, f *Fetcher, ref postRef) (*gallery, error) {
+	if s.fetch != nil {
+		return s.fetch(ctx, f, ref)
 	}
+	return f.archivePost(ctx, s.endpoint, ref.postID)
+}
+
+// allMissing reports whether every source positively said the post does not
+// exist, the only evidence strong enough to tell a user it is gone.
+func allMissing(errs []error) bool {
 	for _, err := range errs {
 		if !errors.Is(err, ErrPostNotFound) {
 			return false
@@ -207,14 +210,6 @@ func (f *Fetcher) resolveShare(ctx context.Context, share string) (postRef, erro
 
 // --- sources -------------------------------------------------------------
 
-func fetchFromArcticShift(ctx context.Context, f *Fetcher, ref postRef) (*gallery, error) {
-	return f.archivePost(ctx, "https://arctic-shift.photon-reddit.com/api/posts/ids?ids=", ref.postID)
-}
-
-func fetchFromPullPush(ctx context.Context, f *Fetcher, ref postRef) (*gallery, error) {
-	return f.archivePost(ctx, "https://api.pullpush.io/reddit/search/submission/?ids=", ref.postID)
-}
-
 func (f *Fetcher) archivePost(ctx context.Context, endpointBase, postID string) (*gallery, error) {
 	var payload struct {
 		Data []redditPost `json:"data"`
@@ -251,11 +246,10 @@ func fetchFromRedditJSON(ctx context.Context, f *Fetcher, ref postRef) (*gallery
 // fetchFromEmbed scrapes Reddit's embed page, which is reachable without an
 // account even when the JSON endpoints are not.
 //
-// The subreddit must be in the path: a slug-free URL answers 200 with a
-// "Page not found" body, looking like success while returning nothing.
-//
-// Zero media is never proof of a media-less post — the markup may be a text
-// post, a block page or a redesign — so every failure here is inconclusive.
+// The subreddit must be in the path: a slug-free URL answers 200 with a "Page
+// not found" body, looking like success while returning nothing. Zero media is
+// never proof of a media-less post (text post, block page, or redesign), so
+// every failure here is inconclusive and the ladder continues.
 func fetchFromEmbed(ctx context.Context, f *Fetcher, ref postRef) (*gallery, error) {
 	if ref.subreddit == "" {
 		return nil, errors.New("no subreddit in link, cannot build an embed URL")
@@ -352,14 +346,14 @@ func (f *Fetcher) getJSON(ctx context.Context, endpoint string, out any) error {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		// A login wall means we were never actually authorised to an answer,
-		// so it must not be reported as a missing post.
+		// A login wall means we were never authorised to read the post, so it
+		// must not be reported as a missing one.
 		if redirectedToLogin(resp) {
 			return errors.New("reddit requires a login for anonymous access")
 		}
 		return fmt.Errorf("status: %d", resp.StatusCode)
 	}
-	// A 200 that is not JSON is a WAF block page or an interstitial.
+	// A 200 that does not decode is a WAF block page or an interstitial.
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBytes)).Decode(out); err != nil {
 		return fmt.Errorf("response was not json (likely a block page): %w", err)
 	}
@@ -385,7 +379,7 @@ func (f *Fetcher) streamMedia(ctx context.Context, rawURL string) (io.ReadCloser
 	if err != nil {
 		return nil, "", err
 	}
-	resp, err := f.mediaClient.Do(req)
+	resp, err := f.client.Do(req)
 	if err != nil {
 		return nil, "", err
 	}

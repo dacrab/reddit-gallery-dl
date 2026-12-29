@@ -4,14 +4,14 @@ Paste a Reddit link, get the post's photos and videos — one at a time or all i
 
 **Live demo:** https://reddit-gallery-dl.onrender.com
 
-It works with multi-image galleries, GIFs, and Reddit-hosted video, and needs no Reddit login or API key. If one way of looking up a post is blocked, it quietly tries another.
+No Reddit login or API key needed.
 
 ## It handles
 
-- Galleries with several images, plus GIFs and hosted video
-- Individual downloads or a single ZIP for the whole post
-- MP4 versions of animated posts when Reddit has one
-- Lookup fallbacks when Reddit rate-limits a source
+- Multi-image galleries, GIFs, and Reddit-hosted video
+- MP4 renditions of animated posts when Reddit has one
+- Individual downloads or one ZIP per post
+- Lookup fallbacks: if one way of finding a post is blocked, it tries another
 - Light and dark themes, and a layout that fits a phone
 
 ## Run it
@@ -33,8 +33,8 @@ Set `PORT` if 5000 is taken.
 
 ## Details
 
-- Media streams from Reddit's CDN; the server stores nothing.
-- Media is only ever fetched from Reddit's own hosts.
+- Media streams straight from Reddit's CDN; the server stores nothing, and only
+  ever fetches from Reddit's own media hosts.
 - The free Render demo naps when idle, so a first visit may take a few seconds.
 
 MIT licensed — see [LICENSE](LICENSE).

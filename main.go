@@ -12,14 +12,10 @@ import (
 	"time"
 )
 
-func loadTemplates() (*template.Template, error) {
-	return template.New("").
-		Funcs(template.FuncMap{"urlExt": urlExt}).
-		ParseGlob("templates/*.html")
-}
-
 func main() {
-	tmpl := template.Must(loadTemplates())
+	tmpl := template.Must(template.New("").
+		Funcs(template.FuncMap{"urlExt": urlExt}).
+		ParseGlob("templates/*.html"))
 
 	port := os.Getenv("PORT")
 	if port == "" {

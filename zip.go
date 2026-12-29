@@ -13,7 +13,6 @@ import (
 	"path"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"unicode"
 )
@@ -55,10 +54,10 @@ func handleDownloadZip(f *Fetcher) http.HandlerFunc {
 			return
 		}
 		// Validate before a single byte of the archive is written: once the ZIP
-		// header is out, the status code is already committed. This is also the
-		// only thing standing between this endpoint and being an open proxy.
+		// header is out, the status code is already committed. streamMedia
+		// enforces the same rule, which is what stops this being an open proxy.
 		for _, raw := range urls {
-			if !isFetchableMediaURL(raw) {
+			if !fetchableMediaURL(raw) {
 				http.Error(w, "Refusing to download a non-Reddit URL", http.StatusBadRequest)
 				return
 			}
@@ -71,9 +70,9 @@ func handleDownloadZip(f *Fetcher) http.HandlerFunc {
 	}
 }
 
-// isFetchableMediaURL reports whether the download endpoint will fetch raw on
-// the user's behalf, re-checking the same host rule the fetcher enforces.
-func isFetchableMediaURL(raw string) bool {
+// fetchableMediaURL reports whether streamMedia would accept raw, so a bad
+// selection is refused before any of the ZIP is written.
+func fetchableMediaURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && u.Scheme == "https" && isRedditMediaHost(u.Host)
 }
@@ -98,17 +97,17 @@ func streamZip(ctx context.Context, f *Fetcher, w http.ResponseWriter, title str
 	// A fixed pool, not a goroutine per URL: it bounds how many bodies are
 	// open at once, and the writer re-orders outcomes below.
 	workers := min(maxParallelDownloads, len(urls))
-	var nextIndex int64
+	indices := make(chan int)
+	go func() {
+		for i := range urls {
+			indices <- i
+		}
+		close(indices)
+	}()
 	var wg sync.WaitGroup
 	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				index := int(atomic.AddInt64(&nextIndex, 1)) - 1
-				if index >= len(urls) {
-					return
-				}
+		wg.Go(func() {
+			for index := range indices {
 				rawURL := urls[index]
 				body, ext, err := f.streamMedia(ctx, rawURL)
 				if err != nil {
@@ -120,7 +119,7 @@ func streamZip(ctx context.Context, f *Fetcher, w http.ResponseWriter, title str
 				}
 				results <- download{index: index, url: rawURL, ext: ext, body: body}
 			}
-		}()
+		})
 	}
 	go func() {
 		wg.Wait()
@@ -130,15 +129,7 @@ func streamZip(ctx context.Context, f *Fetcher, w http.ResponseWriter, title str
 	var written int
 	write := func(d download) {
 		written++
-		name := fmt.Sprintf("media_%03d%s", written, d.ext)
-		err := func() error {
-			f, err := zw.Create(name)
-			if err != nil {
-				return err
-			}
-			_, err = io.Copy(f, d.body)
-			return err
-		}()
+		err := writeEntry(zw, fmt.Sprintf("media_%03d%s", written, d.ext), d.body)
 		if cerr := d.body.Close(); cerr != nil && !isClientDisconnect(cerr) {
 			log.Printf("media close error: %v", cerr)
 		}
@@ -166,6 +157,16 @@ func streamZip(ctx context.Context, f *Fetcher, w http.ResponseWriter, title str
 			}
 		}
 	}
+}
+
+// writeEntry adds one file to zw and streams body into it.
+func writeEntry(zw *zip.Writer, name string, body io.Reader) error {
+	f, err := zw.Create(name)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(f, body)
+	return err
 }
 
 // serveSingleMedia streams a single file straight through, named after the
@@ -205,10 +206,14 @@ func isClientDisconnect(err error) bool {
 		errors.Is(err, context.Canceled)
 }
 
+// cleanFilename reduces a post title to a filename stem: punctuation is
+// dropped (not substituted, so "a:b" and "a_b" cannot collide), whitespace
+// becomes an underscore, and anything else outside letters, digits, '-' and
+// '_' is unsafe in a header value and goes.
 func cleanFilename(s string) string {
 	cleaned := strings.Map(func(r rune) rune {
 		switch {
-		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_':
+		case unicode.IsLetter(r), unicode.IsDigit(r), r == '-', r == '_':
 			return r
 		case unicode.IsSpace(r):
 			return '_'

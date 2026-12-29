@@ -78,20 +78,15 @@ type gallery struct {
 	Media []string
 }
 
-// extractMedia pulls downloadable media out of a post.
-//
-// The candidate groups are ordered by fidelity: a gallery's media_metadata
-// carries the original upload, while preview.images carries a re-encoded,
-// downscaled copy, so the preview is the last resort.
+// extractMedia pulls downloadable media out of a post. Groups are tried in
+// order of fidelity and lazily, so a gallery post never pays for the preview
+// scan: media_metadata carries the original upload, preview.images a
+// re-encoded copy.
 func extractMedia(post redditPost) []string {
-	groups := [][]string{
-		galleryMedia(post),
-		videoMedia(post),
-		directMedia(post),
-		previewMedia(post),
-	}
-	for _, candidates := range groups {
-		if urls := redditMediaURLs(candidates); len(urls) > 0 {
+	for _, group := range []func(redditPost) []string{
+		galleryMedia, videoMedia, directMedia, previewMedia,
+	} {
+		if urls := redditMediaURLs(group(post)); len(urls) > 0 {
 			return urls
 		}
 	}
@@ -115,12 +110,9 @@ func galleryMedia(post redditPost) []string {
 	return urls
 }
 
-// richestVariant picks the best downloadable variant of one gallery item.
-//
-// When Reddit provides an mp4 rendition it is the same animation at a fraction
-// of the size: GIF stores each frame as a full image, so originals routinely
-// run to tens of megabytes. The mp4 wins when present; the GIF (original or
-// still) is the fallback, then the plain URL.
+// richestVariant picks the best downloadable variant of one item. An mp4
+// rendition is the same animation for a fraction of the bytes, since a GIF
+// stores every frame as a full image; then the GIF, then the plain URL.
 func richestVariant(s mediaSource) string {
 	switch {
 	case s.Mp4 != "":
@@ -134,8 +126,8 @@ func richestVariant(s mediaSource) string {
 
 func videoMedia(post redditPost) []string {
 	if post.IsVideo && post.Media != nil && post.Media.RedditVideo != nil {
-		// Keep the query: Reddit serves GIF posts through preview.redd.it, where
-		// format=mp4 and the s= signature are both required.
+		// The URL is returned verbatim: its format=mp4 and s= signature are
+		// both required when Reddit serves the clip through preview.redd.it.
 		return []string{post.Media.RedditVideo.FallbackURL}
 	}
 	return nil
@@ -143,11 +135,10 @@ func videoMedia(post redditPost) []string {
 
 // directMedia is the post's own link, which for an image post is the original
 // upload. redditMediaURLs filters it to Reddit hosts, so a post linking
-// somewhere external falls through to its Reddit-hosted preview instead.
+// externally falls through to its Reddit-hosted preview.
 //
-// A direct GIF gives way to the preview's mp4 when there is one: the original
-// GIF is the full upload and can be tens of megabytes, while the mp4 is the
-// same animation transcoded by Reddit.
+// A direct GIF defers to the preview's mp4 when one exists (same animation,
+// far smaller), which is why previewHasMP4 is consulted here.
 func directMedia(post redditPost) []string {
 	if post.URL == "" {
 		return nil
@@ -212,15 +203,13 @@ func redditMediaURLs(candidates []string) []string {
 	return urls
 }
 
-// originalURL rewrites a preview.redd.it URL to the equivalent i.redd.it URL:
-// preview.redd.it serves a re-encoded, downscaled copy while i.redd.it is the
-// untouched upload, and both name the same media ID. The ID is the final
-// hyphen-separated path segment, with or without the embed page's post slug.
+// originalURL rewrites a preview.redd.it URL to the equivalent i.redd.it one:
+// preview is a re-encoded, downscaled copy, i.redd.it the untouched upload, and
+// both name the same media ID (the last hyphen-separated path segment).
 //
-// The rewrite is skipped when no i.redd.it original exists: format=png8 names a
-// still that lives only under preview.redd.it, and mp4/webm/mov are renditions
-// that only preview.redd.it serves. Rewriting either produces a 404, so the
-// preview URL (and its signature) is kept instead.
+// Skipped when no i.redd.it original exists: format=png8 stills and mp4/webm/mov
+// renditions live only under preview.redd.it, so rewriting them 404s and the
+// signed preview URL is kept.
 func originalURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || !strings.EqualFold(u.Host, "preview.redd.it") {
@@ -253,17 +242,7 @@ func originalURL(raw string) string {
 // isMediaID reports whether s looks like a Reddit media ID, which is the
 // lowercase alphanumeric stem shared by a preview URL and its original.
 func isMediaID(s string) bool {
-	if len(s) < 6 || len(s) > 40 {
-		return false
-	}
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-		default:
-			return false
-		}
-	}
-	return true
+	return len(s) >= 6 && len(s) <= 40 && isAlphanumeric(s, "")
 }
 
 // urlExt returns the file extension a URL names. Reddit's format parameter
@@ -285,14 +264,12 @@ func urlExt(rawURL string) string {
 	return strings.ToLower(path.Ext(u.Path))
 }
 
-// mediaContentTypes are the extensions a download may be named by, and the
-// Content-Type sent when one is served on its own. detectExtension below maps
-// content types back onto these extensions.
+// mediaContentTypes maps each accepted extension to the Content-Type served for
+// it. detectExtension reads it backwards to name a download from a response.
 var mediaContentTypes = map[string]string{
 	".png":  "image/png",
 	".gif":  "image/gif",
 	".jpg":  "image/jpeg",
-	".jpeg": "image/jpeg",
 	".webp": "image/webp",
 	".avif": "image/avif",
 	".mp4":  "video/mp4",
@@ -312,23 +289,11 @@ func detectExtension(urlStr, contentType string) string {
 		return ext
 	}
 	mediaType, _, _ := strings.Cut(contentType, ";")
-	switch strings.ToLower(strings.TrimSpace(mediaType)) {
-	case "image/jpeg":
-		return ".jpg"
-	case "image/png":
-		return ".png"
-	case "image/gif":
-		return ".gif"
-	case "image/webp":
-		return ".webp"
-	case "image/avif":
-		return ".avif"
-	case "video/mp4":
-		return ".mp4"
-	case "video/webm":
-		return ".webm"
-	case "video/quicktime":
-		return ".mov"
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	for ext, ct := range mediaContentTypes {
+		if ct == mediaType {
+			return ext
+		}
 	}
 	return ".jpg"
 }

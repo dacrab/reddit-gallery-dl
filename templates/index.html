@@ -23,7 +23,6 @@
   --border:#e4e4e7;--text:#18181b;--muted:#71717a;
 }
 
-html{scroll-behavior:smooth}
 body{min-height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,sans-serif;line-height:1.5;-webkit-font-smoothing:antialiased}
 
 /* NAV */
@@ -144,8 +143,7 @@ nav .spacer{flex:1}
 .open-link:hover{background:rgba(255,255,255,.3)}
 
 /* EMPTY STATE */
-.empty{flex:1;display:flex;align-items:center;justify-content:center;opacity:.15}
-.landing-page{flex:1;display:flex;flex-direction:column}
+.landing-page{flex:1;display:flex;flex-direction:column;justify-content:center}
 
 /* TOUCH — there is no hover, so keep the open-original control visible */
 @media(hover:none){.card-actions{opacity:1}}
@@ -184,11 +182,11 @@ nav .spacer{flex:1}
   <div class="toolbar">
     <div class="container">
       <div class="toolbar-inner">
-        <form action="/" method="POST" class="search-form" id="searchForm">
-          <input class="search-input" type="text" name="url" id="urlInput"
+        <form action="/" method="POST" class="search-form">
+          <input class="search-input" type="text" name="url"
                  placeholder="Paste another Reddit URL…"
                  value="" autocomplete="off">
-          <button type="submit" class="submit-btn" id="submitBtn">
+          <button type="submit" class="submit-btn">
             <svg class="arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
             <svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
             Fetch
@@ -202,7 +200,10 @@ nav .spacer{flex:1}
         <div class="toolbar-actions">
           <button type="button" class="chip" onclick="setAll(true)">All</button>
           <button type="button" class="chip" onclick="setAll(false)">None</button>
-          <button type="submit" class="dl-btn" id="dlBtn" form="galleryForm">
+          <!-- Hint, not a submit button: a control outside its form is not
+               associated with it, so this only ever worked through JS. The
+               script submits the form itself. -->
+          <button type="button" class="dl-btn" id="dlBtn">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             Download ZIP
           </button>
@@ -254,12 +255,12 @@ nav .spacer{flex:1}
     <div class="landing-inner">
       <h1>Reddit <span>Gallery</span> Downloader</h1>
       <p>Paste a Reddit post link to browse and download images, GIFs, and videos.</p>
-      <form action="/" method="POST" class="search-form" id="searchForm">
-        <input class="search-input" type="text" name="url" id="urlInput"
+      <form action="/" method="POST" class="search-form">
+        <input class="search-input" type="text" name="url"
                placeholder="https://reddit.com/r/..."
                value="{{ .URL }}"
                required autocomplete="off" autofocus>
-        <button type="submit" class="submit-btn" id="submitBtn">
+        <button type="submit" class="submit-btn">
           <svg class="arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
           <svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
           Fetch
@@ -269,10 +270,6 @@ nav .spacer{flex:1}
       <div class="alert alert-{{ .Alert.Type }}">{{ .Alert.Message }}</div>
       {{ end }}
     </div>
-  </div>
-
-  <div class="empty">
-    <svg width="56" height="56" viewBox="0 0 24 24" fill="currentColor"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>
   </div>
 
 </main>
@@ -295,8 +292,9 @@ document.getElementById('themeBtn').addEventListener('click', () => {
 
 syncIcons(html.dataset.theme);
 
-document.getElementById('searchForm').addEventListener('submit', () => {
-  document.getElementById('submitBtn').classList.add('loading');
+// Every search form lives on the page only once, so it never needs an id.
+document.querySelector('.search-form').addEventListener('submit', e => {
+  e.target.querySelector('.submit-btn').classList.add('loading');
 });
 
 (function() {
@@ -312,6 +310,8 @@ document.getElementById('searchForm').addEventListener('submit', () => {
     selCount.textContent = selected + ' selected';
     dlBtn.disabled = selected === 0;
   }
+
+  dlBtn.addEventListener('click', () => form.submit());
 
   window.toggleSel = function(card) {
     const cb = card.querySelector('input');

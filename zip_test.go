@@ -269,20 +269,20 @@ func TestDownloadZipContentDisposition(t *testing.T) {
 	}
 }
 
-func TestIsFetchableMediaURL(t *testing.T) {
+func TestFetchableMediaURL(t *testing.T) {
 	for _, raw := range []string{
 		"https://i.redd.it/a.jpg",
 		"https://preview.redd.it/a.jpg?width=640&auto=webp",
 		"https://v.redd.it/a/DASH_720.mp4",
 		"https://external-preview.redd.it/a.png",
 	} {
-		if !isFetchableMediaURL(raw) {
-			t.Errorf("isFetchableMediaURL(%q) = false, want true", raw)
+		if !fetchableMediaURL(raw) {
+			t.Errorf("fetchableMediaURL(%q) = false, want true", raw)
 		}
 	}
 	for _, raw := range hostileURLs {
-		if isFetchableMediaURL(raw) {
-			t.Errorf("isFetchableMediaURL(%q) = true, want false", raw)
+		if fetchableMediaURL(raw) {
+			t.Errorf("fetchableMediaURL(%q) = true, want false", raw)
 		}
 	}
 }
@@ -307,7 +307,7 @@ func TestCleanFilename(t *testing.T) {
 
 func testTemplates(t *testing.T) *template.Template {
 	t.Helper()
-	return template.Must(loadTemplates())
+	return template.Must(template.New("").Funcs(template.FuncMap{"urlExt": urlExt}).ParseGlob("templates/*.html"))
 }
 
 // postIndex submits a URL to the index handler the way the form does.

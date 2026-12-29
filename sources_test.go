@@ -30,7 +30,6 @@ func testFetcher(rt http.RoundTripper) *Fetcher {
 	f := NewFetcher()
 	f.client = &http.Client{Transport: rt}
 	f.noRedirect = &http.Client{Transport: rt, CheckRedirect: refuseRedirect}
-	f.mediaClient = &http.Client{Transport: rt}
 	return f
 }
 
